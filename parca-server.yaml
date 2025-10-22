@@ -1,0 +1,186 @@
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: parca
+  namespace: parca
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: parca
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["nodes"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: parca
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: parca
+subjects:
+- kind: ServiceAccount
+  name: parca
+  namespace: parca
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: parca-data
+  namespace: parca
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: parca-config
+  namespace: parca
+data:
+  parca.yaml: |
+    object_storage:
+      bucket:
+        type: "FILESYSTEM"
+        config:
+          directory: "/var/lib/parca"
+    
+    scrape_configs:
+      - job_name: "parca-agent"
+        scrape_interval: "10s"
+        static_configs:
+          - targets: ["parca-agent:7071"]
+        profiling_config:
+          pprof_config:
+            memory:
+              enabled: true
+            goroutine:
+              enabled: true
+            block:
+              enabled: true
+            mutex:
+              enabled: true
+            process_cpu:
+              enabled: true
+            fgprof:
+              enabled: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: parca
+  namespace: parca
+  labels:
+    app.kubernetes.io/name: parca
+    app.kubernetes.io/instance: parca
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: parca
+      app.kubernetes.io/instance: parca
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: parca
+        app.kubernetes.io/instance: parca
+    spec:
+      serviceAccountName: parca
+      containers:
+      - name: parca
+        image: ghcr.io/parca-dev/parca:v0.23.0
+        args:
+        - "/parca"
+        - "--config-path=/etc/parca/parca.yaml"
+        - "--http-address=:7070"
+        - "--log-level=info"
+        - "--cors-allowed-origins=*"
+        - "--enable-persistence"
+        ports:
+        - name: http
+          containerPort: 7070
+          protocol: TCP
+        - name: grpc
+          containerPort: 7071
+          protocol: TCP
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 5
+        resources:
+          limits:
+            cpu: 1000m
+            memory: 2Gi
+          requests:
+            cpu: 100m
+            memory: 512Mi
+        volumeMounts:
+        - name: config
+          mountPath: /etc/parca
+        - name: data
+          mountPath: /var/lib/parca
+      volumes:
+      - name: config
+        configMap:
+          name: parca-config
+      - name: data
+        persistentVolumeClaim:
+          claimName: parca-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: parca
+  namespace: parca
+  labels:
+    app.kubernetes.io/name: parca
+    app.kubernetes.io/instance: parca
+spec:
+  type: ClusterIP
+  ports:
+  - name: http
+    port: 7070
+    targetPort: http
+    protocol: TCP
+  - name: grpc
+    port: 7071
+    targetPort: grpc
+    protocol: TCP
+  selector:
+    app.kubernetes.io/name: parca
+    app.kubernetes.io/instance: parca
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: parca-agent
+  namespace: parca
+  labels:
+    app.kubernetes.io/name: parca-agent
+spec:
+  type: ClusterIP
+  ports:
+  - name: http
+    port: 7071
+    targetPort: 7071
+    protocol: TCP
+  selector:
+    app.kubernetes.io/name: parca-agent
